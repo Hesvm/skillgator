@@ -11,7 +11,13 @@
     body {
       width: 1376px;
       height: 768px;
-      background: radial-gradient(circle at 50% -20%, #1e293b 0%, #0f172a 45%, #020617 100%);
+      background-color: #eef2ff;
+      background-image:
+        radial-gradient(at 8% 12%, rgba(147, 197, 253, 0.85) 0px, transparent 55%),
+        radial-gradient(at 92% 10%, rgba(253, 164, 175, 0.78) 0px, transparent 52%),
+        radial-gradient(at 78% 82%, rgba(253, 186, 116, 0.65) 0px, transparent 55%),
+        radial-gradient(at 22% 85%, rgba(196, 181, 253, 0.75) 0px, transparent 55%),
+        radial-gradient(at 52% 48%, rgba(245, 243, 255, 0.9) 0px, transparent 60%);
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       display: flex;
       flex-direction: column;
@@ -117,13 +123,14 @@
     .mockup-window {
       position: relative;
       z-index: 10;
-      width: 1180px;
-      background: rgba(255, 255, 255, 0.98);
-      border-radius: 20px;
+      width: 1120px;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(20px);
+      border-radius: 22px;
       box-shadow: 
-        0 30px 80px -20px rgba(0, 0, 0, 0.65),
-        0 0 0 1px rgba(255, 255, 255, 0.15),
-        0 2px 8px rgba(0, 0, 0, 0.1);
+        0 35px 90px -20px rgba(30, 41, 59, 0.16),
+        0 12px 32px -8px rgba(30, 41, 59, 0.08),
+        0 0 0 1px rgba(255, 255, 255, 0.85);
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -374,26 +381,6 @@
   </style>
 </head>
 <body>
-  <div class="grid-pattern"></div>
-  <div class="ambient-glow-emerald"></div>
-  <div class="ambient-glow-blue"></div>
-
-  <!-- Hero Header -->
-  <div class="hero-header">
-    <div class="badge-wrap">
-      <span class="badge-dot"></span>
-      <span class="badge-text">Next-Gen Local Agent Cockpit</span>
-    </div>
-    <div class="hero-title">
-      <span>🐊 Skillgator</span>
-      <span style="color:#64748b; font-weight:400;">—</span>
-      <span style="color:#f1f5f9;">Universal AI Agent & Skills Radar</span>
-    </div>
-    <div class="hero-subtitle">
-      Zero-config live discovery for Antigravity, Claude Code, Cursor, and MCP Ecosystems
-    </div>
-  </div>
-
   <!-- Floating Mockup Window -->
   <div class="mockup-window">
     <div class="window-header">
@@ -512,29 +499,6 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
-
-  <!-- Bottom Features Ribbon -->
-  <div class="banner-footer">
-    <div class="banner-feature">
-      <span class="feature-check">✓</span>
-      <span>Zero-Config Auto-Discovery</span>
-    </div>
-    <div class="dot-separator"></div>
-    <div class="banner-feature">
-      <span class="feature-check">✓</span>
-      <span>Live Filesystem Stream</span>
-    </div>
-    <div class="dot-separator"></div>
-    <div class="banner-feature">
-      <span class="feature-check">✓</span>
-      <span>Recursive Skill Inspector</span>
-    </div>
-    <div class="dot-separator"></div>
-    <div class="banner-feature">
-      <span class="feature-check">✓</span>
-      <span>Bilingual LTR / RTL Support</span>
     </div>
   </div>
 </body>
