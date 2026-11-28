@@ -25,6 +25,31 @@ CURRENT_DIR = Path(__file__).resolve().parent
 GEMINI_SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
 CLAUDE_SKILLS_DIR = Path.home() / ".claude" / "skills"
 
+# Allowed base directories for file inspection & editor opening
+ALLOWED_BASE_DIRS = [
+    (Path.home() / ".gemini").resolve(),
+    (Path.home() / ".claude").resolve(),
+    (Path.home() / ".codex").resolve(),
+    (Path.home() / ".cursor").resolve(),
+    (Path.home() / ".windsurf").resolve(),
+    CURRENT_DIR.resolve(),
+    Path("/opt/homebrew").resolve(),
+    Path("/usr/local").resolve(),
+]
+
+def is_allowed_path(path_str: str) -> bool:
+    """Prevents arbitrary filesystem read / path traversal outside ecosystem directories."""
+    if not path_str:
+        return False
+    try:
+        resolved = Path(path_str).expanduser().resolve()
+        for base in ALLOWED_BASE_DIRS:
+            if resolved == base or resolved.is_relative_to(base):
+                return True
+        return False
+    except Exception:
+        return False
+
 def parse_git_url(raw_url: str):
     """Parses git clone URL, branch, and subtree path with support for diverse formats."""
     trimmed = raw_url.strip()
@@ -83,6 +108,13 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(CURRENT_DIR), **kwargs)
 
+    def send_cors_headers(self):
+        origin = self.headers.get("Origin", "")
+        allowed_origins = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
+        if origin in allowed_origins:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -92,7 +124,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             content = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_cors_headers()
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
@@ -103,14 +135,15 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_cors_headers()
             self.end_headers()
 
             local_fp = None
             try:
                 # Send initial data immediately
                 data = get_cached_data()
-                local_fp = LAST_FINGERPRINT
+                with CACHE_LOCK:
+                    local_fp = LAST_FINGERPRINT
                 payload = json.dumps(data, ensure_ascii=False)
                 self.wfile.write(f"event: init\ndata: {payload}\n\n".encode("utf-8"))
                 self.wfile.flush()
@@ -128,7 +161,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
                         # Heartbeat ping
                         self.wfile.write(b": ping\n\n")
                         self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             return
 
@@ -138,7 +171,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Disposition", 'attachment; filename="agent-ecosystem.json"')
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_cors_headers()
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
@@ -148,29 +181,46 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             try:
                 qs = parse_qs(parsed.query)
                 folder_path = qs.get("path", [""])[0]
+                if not is_allowed_path(folder_path):
+                    err = json.dumps({"status": "error", "message": "Access denied: path outside allowed ecosystem"}).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_cors_headers()
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+
                 def get_tree(folder, max_depth=3, current_depth=0):
                     fpath = Path(folder)
                     if not fpath.exists() or not fpath.is_dir() or current_depth > max_depth:
                         return []
                     res = []
-                    for p in sorted(fpath.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+                    try:
+                        entries = sorted(fpath.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+                    except (PermissionError, OSError):
+                        return []
+                    for p in entries:
                         if p.name.startswith(".") or p.name in ["__pycache__", "node_modules", ".venv", ".git"]:
                             continue
-                        if p.is_dir():
-                            res.append({
-                                "name": p.name,
-                                "type": "dir",
-                                "path": str(p),
-                                "children": get_tree(p, max_depth, current_depth + 1)
-                            })
-                        else:
-                            res.append({
-                                "name": p.name,
-                                "type": "file",
-                                "path": str(p),
-                                "size_kb": round(p.stat().st_size / 1024, 1),
-                                "ext": p.suffix.lower()
-                            })
+                        try:
+                            if p.is_dir():
+                                res.append({
+                                    "name": p.name,
+                                    "type": "dir",
+                                    "path": str(p),
+                                    "children": get_tree(p, max_depth, current_depth + 1)
+                                })
+                            else:
+                                res.append({
+                                    "name": p.name,
+                                    "type": "file",
+                                    "path": str(p),
+                                    "size_kb": round(p.stat().st_size / 1024, 1),
+                                    "ext": p.suffix.lower()
+                                })
+                        except (PermissionError, OSError):
+                            continue
                     return res
 
                 if folder_path and os.path.exists(folder_path):
@@ -181,7 +231,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -199,22 +249,43 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             try:
                 qs = parse_qs(parsed.query)
                 file_path = qs.get("path", [""])[0]
+                if not is_allowed_path(file_path):
+                    err = json.dumps({"status": "error", "message": "Access denied: path outside allowed ecosystem"}).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_cors_headers()
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+
                 if file_path and os.path.exists(file_path):
                     p = Path(file_path)
-                    ext = p.suffix.lower()
-                    if ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]:
-                        import base64
-                        mime = "image/svg+xml" if ext == ".svg" else ("image/jpeg" if ext in [".jpg", ".jpeg"] else f"image/{ext.replace('.', '')}")
-                        b64 = base64.b64encode(p.read_bytes()).decode("utf-8")
-                        resp = json.dumps({"status": "ok", "type": "image", "data_url": f"data:{mime};base64,{b64}", "ext": ext}).encode("utf-8")
+                    if not p.is_file():
+                        resp = json.dumps({"status": "error", "message": "Target is not a file"}).encode("utf-8")
                     else:
-                        content = p.read_text(encoding="utf-8", errors="ignore")
-                        resp = json.dumps({"status": "ok", "type": "text", "content": content, "ext": ext}).encode("utf-8")
+                        ext = p.suffix.lower()
+                        file_size = p.stat().st_size
+                        if ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]:
+                            if file_size > 5 * 1024 * 1024:
+                                resp = json.dumps({"status": "error", "message": "Image exceeds 5MB limit"}).encode("utf-8")
+                            else:
+                                import base64
+                                mime = "image/svg+xml" if ext == ".svg" else ("image/jpeg" if ext in [".jpg", ".jpeg"] else f"image/{ext.replace('.', '')}")
+                                b64 = base64.b64encode(p.read_bytes()).decode("utf-8")
+                                resp = json.dumps({"status": "ok", "type": "image", "data_url": f"data:{mime};base64,{b64}", "ext": ext}).encode("utf-8")
+                        else:
+                            if file_size > 2 * 1024 * 1024:
+                                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                                    content = f.read(512 * 1024) + "\n\n... [File truncated at 512KB due to size limit] ..."
+                            else:
+                                content = p.read_text(encoding="utf-8", errors="ignore")
+                            resp = json.dumps({"status": "ok", "type": "text", "content": content, "ext": ext}).encode("utf-8")
                 else:
                     resp = json.dumps({"status": "error", "message": "File not found"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -237,7 +308,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Expires", "0")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
@@ -257,7 +328,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
             content = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_cors_headers()
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
@@ -317,7 +388,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
                 resp = json.dumps({"status": "ok", "message": f"Successfully synced {item_name}!", "details": synced_details}, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -326,7 +397,7 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
                 err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(err)))
                 self.end_headers()
                 self.wfile.write(err)
@@ -338,18 +409,27 @@ class EcosystemMonitorHandler(SimpleHTTPRequestHandler):
                 body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
                 payload = json.loads(body)
                 file_path = payload.get("path")
+                if not is_allowed_path(file_path):
+                    err = json.dumps({"status": "error", "message": "Access denied: path outside allowed ecosystem"}).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_cors_headers()
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
                 if file_path and os.path.exists(file_path):
                     # Try opening in Antigravity or system default editor
                     if sys.platform == "darwin":
                         subprocess.run(["open", "-a", "Antigravity", file_path], check=False)
                     else:
-                        os.system(f'code "{file_path}"')
+                        subprocess.run(["code", file_path], check=False)
                     resp = json.dumps({"status": "ok", "opened": file_path}).encode("utf-8")
                 else:
                     resp = json.dumps({"status": "error", "message": "File not found"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -421,7 +501,7 @@ description: {desc}
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -430,7 +510,7 @@ description: {desc}
                 err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(err)))
                 self.end_headers()
                 self.wfile.write(err)
@@ -451,28 +531,42 @@ description: {desc}
 
                 clone_url, branch, subpath = parse_git_url(raw_url)
 
+                if not clone_url or clone_url.startswith("-") or not (clone_url.startswith("https://") or clone_url.startswith("http://") or clone_url.startswith("git@")):
+                    raise ValueError("آدرس مخزن گیت نامعتبر است (فقط HTTPS یا SSH مجاز است).")
+                if branch and branch.startswith("-"):
+                    raise ValueError("نام برنچ نامعتبر است.")
+
                 with tempfile.TemporaryDirectory() as temp_dir:
                     temp_clone = Path(temp_dir) / "clone"
                     cmd = ["git", "clone", "--depth", "1"]
                     if branch:
                         cmd.extend(["-b", branch])
-                    cmd.extend([clone_url, str(temp_clone)])
+                    cmd.extend(["--", clone_url, str(temp_clone)])
 
                     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
                     if proc.returncode != 0:
                         raise RuntimeError(f"خطا در کلون مخزن: {proc.stderr.strip()}")
 
                     source_dir = temp_clone
+                    temp_clone_resolved = temp_clone.resolve()
                     if subpath:
-                        cand = temp_clone / subpath
-                        if cand.exists() and cand.is_dir():
+                        cand = (temp_clone / subpath).resolve()
+                        if cand.is_relative_to(temp_clone_resolved) and cand.exists() and cand.is_dir():
                             source_dir = cand
                         else:
+                            found_match = False
                             for root, dirs, _ in os.walk(temp_clone):
+                                if ".git" in dirs:
+                                    dirs.remove(".git")
                                 for d in dirs:
-                                    if d.lower() == subpath.lower():
-                                        source_dir = Path(root) / d
-                                        break
+                                    if d.lower() == Path(subpath).name.lower():
+                                        cand_walk = (Path(root) / d).resolve()
+                                        if cand_walk.is_relative_to(temp_clone_resolved):
+                                            source_dir = cand_walk
+                                            found_match = True
+                                            break
+                                if found_match:
+                                    break
 
                     if custom_name:
                         skill_name = re.sub(r"[^a-zA-Z0-9_-]", "-", custom_name).strip("-").lower()
@@ -481,6 +575,9 @@ description: {desc}
                     else:
                         repo_name = clone_url.split("/")[-1].replace(".git", "")
                         skill_name = re.sub(r"[^a-zA-Z0-9_-]", "-", repo_name).strip("-").lower()
+
+                    if not skill_name or skill_name in (".", ".."):
+                        raise ValueError("نام مهارت استخراج‌شده نامعتبر است. لطفاً یک نام انگلیسی در فیلد «نام سفارشی» وارد کنید.")
 
                     skill_md = source_dir / "SKILL.md"
                     if not skill_md.exists():
@@ -495,14 +592,20 @@ description: {desc}
 
                     saved_paths = []
                     if "antigravity" in targets:
-                        target_dir = GEMINI_SKILLS_DIR / skill_name
+                        GEMINI_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+                        target_dir = (GEMINI_SKILLS_DIR / skill_name).resolve()
+                        if target_dir.parent != GEMINI_SKILLS_DIR.resolve() or target_dir == GEMINI_SKILLS_DIR.resolve():
+                            raise ValueError("مسیر مقصد نامعتبر است.")
                         if target_dir.exists():
                             shutil.rmtree(target_dir)
                         shutil.copytree(source_dir, target_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", ".github"))
                         saved_paths.append(str(target_dir))
 
                     if "claude" in targets:
-                        target_dir = CLAUDE_SKILLS_DIR / skill_name
+                        CLAUDE_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+                        target_dir = (CLAUDE_SKILLS_DIR / skill_name).resolve()
+                        if target_dir.parent != CLAUDE_SKILLS_DIR.resolve() or target_dir == CLAUDE_SKILLS_DIR.resolve():
+                            raise ValueError("مسیر مقصد نامعتبر است.")
                         if target_dir.exists():
                             shutil.rmtree(target_dir)
                         shutil.copytree(source_dir, target_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", ".github"))
@@ -520,7 +623,7 @@ description: {desc}
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
@@ -529,7 +632,7 @@ description: {desc}
                 err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_cors_headers()
                 self.send_header("Content-Length", str(len(err)))
                 self.end_headers()
                 self.wfile.write(err)

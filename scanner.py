@@ -101,18 +101,19 @@ def calculate_folder_stats(folder_path):
     line_count = 0
     ignored_names = {".venv", "venv", "node_modules", ".git", "__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build"}
     try:
-        for f in folder_path.rglob("*"):
-            if f.is_file():
-                # Filter out heavy dependency or cache folders
-                rel_parts = f.relative_to(folder_path).parts
-                if any(p in ignored_names or (p.startswith(".") and p != ".env") for p in rel_parts[:-1]):
+        for root, dirs, files in os.walk(folder_path):
+            # Prune heavy dependency or cache directories in-place before descending
+            dirs[:] = [d for d in dirs if d not in ignored_names and not (d.startswith(".") and d != ".env")]
+            for fname in files:
+                if fname.startswith(".") and fname != ".env":
                     continue
+                f = Path(root) / fname
                 file_count += 1
                 try:
                     size = f.stat().st_size
                     total_bytes += size
-                    # Count lines for text files
-                    if f.suffix in [".md", ".py", ".json", ".js", ".ts", ".txt", ".html", ".sh"]:
+                    # Count lines for text files (skip huge files > 1MB)
+                    if size <= 1024 * 1024 and f.suffix in [".md", ".py", ".json", ".js", ".ts", ".txt", ".html", ".sh"]:
                         with open(f, "r", encoding="utf-8", errors="ignore") as tf:
                             line_count += sum(1 for _ in tf)
                 except Exception:

@@ -889,13 +889,13 @@
         });
 
         evtSource.onerror = function() {
-          liveStatus.innerText = 'قطع ارتباط';
-          liveBadge.className = 'flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium';
+          if (liveStatus) liveStatus.innerText = 'قطع ارتباط';
+          if (liveBadge) liveBadge.className = 'flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium';
         };
 
         evtSource.onopen = function() {
-          liveStatus.innerText = 'زنده';
-          liveBadge.className = 'flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium';
+          if (liveStatus) liveStatus.innerText = 'زنده';
+          if (liveBadge) liveBadge.className = 'flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium';
         };
       } catch (err) {
         console.error('EventSource error', err);
@@ -904,14 +904,43 @@
 
     function showToast(msg) {
       const toast = document.getElementById('toast');
-      document.getElementById('toastMsg').innerText = msg;
+      const toastMsg = document.getElementById('toastMsg');
+      if (!toast || !toastMsg) return;
+      toastMsg.innerText = msg;
       toast.classList.remove('hidden');
       setTimeout(() => toast.classList.add('hidden'), 3000);
     }
 
+    function safeCopyText(text) {
+      if (navigator.clipboard && window.isSecureContext !== false) {
+        return navigator.clipboard.writeText(text).catch(() => fallbackCopyText(text));
+      }
+      return fallbackCopyText(text);
+    }
+
+    function fallbackCopyText(text) {
+      return new Promise((resolve, reject) => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) resolve();
+          else reject(new Error('execCommand copy failed'));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+
     async function triggerRescan() {
       const icon = document.getElementById('rescanIcon');
-      icon.classList.add('animate-spin');
+      if (icon) icon.classList.add('animate-spin');
       try {
         const res = await fetch('/api/rescan', { method: 'POST' });
         rawData = await res.json();
@@ -920,7 +949,7 @@
       } catch (err) {
         console.error(err);
       } finally {
-        setTimeout(() => icon.classList.remove('animate-spin'), 600);
+        if (icon) setTimeout(() => icon.classList.remove('animate-spin'), 600);
       }
     }
 
@@ -1555,7 +1584,7 @@
       const txt = document.getElementById('txt-modal-quick-prompt');
       const origText = txt ? txt.innerText : '';
 
-      navigator.clipboard.writeText(promptText).then(() => {
+      safeCopyText(promptText).then(() => {
         showToast(currentLanguage === 'en' ? 'Quick prompt copied to clipboard!' : 'پرامپت آماده کپی شد! در چت پیست کنید.');
         if (txt) txt.innerText = currentLanguage === 'en' ? '✓ Copied' : '✓ کپی شد';
         setTimeout(() => {
@@ -1565,7 +1594,7 @@
     }
 
     function copyPromptText(text, btnElement) {
-      navigator.clipboard.writeText(text).then(() => {
+      safeCopyText(text).then(() => {
         showToast(currentLanguage === 'en' ? 'Prompt copied!' : 'پرامپت کپی شد!');
         if (btnElement) {
           const origHtml = btnElement.innerHTML;
@@ -1580,7 +1609,7 @@
     }
 
     function copyText(text, btnElement) {
-      navigator.clipboard.writeText(text).then(() => {
+      safeCopyText(text).then(() => {
         showToast(currentLanguage === 'en' ? 'Copied!' : 'کپی شد!');
         if (btnElement) {
           btnElement.classList.add('text-emerald-600');
@@ -1707,7 +1736,7 @@
               <div class="text-xs font-bold text-slate-800">${escapeHtml(p.title)}</div>
               <div class="text-[11px] text-slate-600 font-sans leading-relaxed select-all">${escapeHtml(p.text)}</div>
             </div>
-            <button onclick="copyPromptText('${escapeHtml(p.text).replace(/'/g, "\\'")}', this)" class="shrink-0 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-900 hover:text-white text-slate-700 border border-slate-200 text-xs font-medium transition-all shadow-2xs flex items-center gap-1.5">
+            <button data-copy-text="${escapeHtml(p.text)}" onclick="copyPromptText(this.dataset.copyText, this)" class="shrink-0 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-900 hover:text-white text-slate-700 border border-slate-200 text-xs font-medium transition-all shadow-2xs flex items-center gap-1.5">
               <i class="iconsax text-sm" icon-name="copy"></i>
               <span>${isEn ? 'Copy Prompt' : 'کپی پرامپت'}</span>
             </button>
@@ -1721,7 +1750,7 @@
       if (item.triggers && item.triggers.length > 0) {
         triggersBox.classList.remove('hidden');
         triggersList.innerHTML = item.triggers.map(t => `
-          <button onclick="copyText('#${escapeHtml(t)}', this)" class="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-[#1f8a68] border border-slate-200/80 hover:border-emerald-200 font-mono-code text-[11px] transition-colors flex items-center gap-1" title="کپی تریگر">
+          <button data-copy-text="#${escapeHtml(t)}" onclick="copyText(this.dataset.copyText, this)" class="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-[#1f8a68] border border-slate-200/80 hover:border-emerald-200 font-mono-code text-[11px] transition-colors flex items-center gap-1" title="کپی تریگر">
             <span>#${escapeHtml(t)}</span>
             <i class="iconsax text-[10px] text-slate-400 opacity-60" icon-name="copy"></i>
           </button>
@@ -1748,7 +1777,7 @@
               <i class="iconsax text-xs text-emerald-600" icon-name="code"></i>
               <span dir="ltr" class="font-mono-code text-[11px] text-slate-800 font-medium truncate">${escapeHtml(t)}</span>
             </div>
-            <button onclick="copyText('${escapeHtml(t)}', this)" class="p-1 rounded-lg text-slate-400 group-hover:text-[#26a67d] hover:bg-emerald-50 transition-colors" title="کپی نام ابزار">
+            <button data-copy-text="${escapeHtml(t)}" onclick="copyText(this.dataset.copyText, this)" class="p-1 rounded-lg text-slate-400 group-hover:text-[#26a67d] hover:bg-emerald-50 transition-colors" title="کپی نام ابزار">
               <i class="iconsax text-xs" icon-name="copy"></i>
             </button>
           </div>
@@ -1817,7 +1846,8 @@
           if (countBadge) countBadge.innerText = '۱ فایل';
           if (treeContainer) {
             treeContainer.innerHTML = `
-              <div onclick="loadFileContent('${escapeHtml(itemPath)}', '${escapeHtml(item.name)}', ${item.size_kb || 0}, '')" 
+              <div data-file-path="${escapeHtml(itemPath)}" data-file-name="${escapeHtml(item.name)}" data-file-size="${item.size_kb || 0}"
+                   onclick="loadFileContent(this.dataset.filePath, this.dataset.fileName, Number(this.dataset.fileSize) || 0, '')" 
                    class="modal-file-row active p-2 rounded-xl bg-emerald-50 text-[#1f8a68] font-bold border border-emerald-200/80 cursor-pointer flex items-center justify-between text-xs">
                 <div class="flex items-center gap-1.5 truncate">
                   <i class="iconsax text-sm text-blue-600" icon-name="document-text"></i>
@@ -2041,29 +2071,37 @@
       rawArea.innerText = content;
 
       if (fileName.toLowerCase().endsWith('.md') && typeof marked !== 'undefined') {
-        renderArea.innerHTML = marked.parse(content);
-        renderArea.classList.remove('hidden');
-        rawArea.classList.add('hidden');
-        isRawMode = false;
-      } else {
-        renderArea.classList.add('hidden');
-        rawArea.classList.remove('hidden');
-        isRawMode = true;
+        try {
+          renderArea.innerHTML = marked.parse(content);
+          renderArea.classList.remove('hidden');
+          rawArea.classList.add('hidden');
+          isRawMode = false;
+          return;
+        } catch (e) {
+          console.error('Markdown parse error:', e);
+        }
       }
+      renderArea.classList.add('hidden');
+      rawArea.classList.remove('hidden');
+      isRawMode = true;
     }
 
     function renderDirectContent(text) {
       const renderArea = document.getElementById('markdownRenderArea');
       const rawArea = document.getElementById('rawContentArea');
       if (typeof marked !== 'undefined') {
-        renderArea.innerHTML = marked.parse(text);
-        renderArea.classList.remove('hidden');
-        rawArea.classList.add('hidden');
-      } else {
-        rawArea.innerText = text;
-        rawArea.classList.remove('hidden');
-        renderArea.classList.add('hidden');
+        try {
+          renderArea.innerHTML = marked.parse(text);
+          renderArea.classList.remove('hidden');
+          rawArea.classList.add('hidden');
+          return;
+        } catch (e) {
+          console.error('Markdown parse error:', e);
+        }
       }
+      rawArea.innerText = text;
+      rawArea.classList.remove('hidden');
+      renderArea.classList.add('hidden');
     }
 
     function toggleRawView() {
@@ -2084,7 +2122,7 @@
         showToast('محتوای متنی برای کپی وجود ندارد.');
         return;
       }
-      navigator.clipboard.writeText(currentRawContent).then(() => {
+      safeCopyText(currentRawContent).then(() => {
         showToast('محتوای فایل در کلیپ‌بورد کپی شد!');
       });
     }
@@ -2115,7 +2153,7 @@
 
     function copyPath() {
       if (currentModalPath) {
-        navigator.clipboard.writeText(currentModalPath).then(() => {
+        safeCopyText(currentModalPath).then(() => {
           showToast(currentLanguage === 'en' ? 'Path copied to clipboard.' : 'مسیر در کلیپ‌بورد کپی شد.');
         });
       }
@@ -2269,7 +2307,7 @@
       const prompts = generateSkillPrompts(targetItem);
       const promptToCopy = (prompts && prompts.length > 0) ? prompts[0].text : `Use skill ${targetItem.name}`;
       
-      navigator.clipboard.writeText(promptToCopy).then(() => {
+      safeCopyText(promptToCopy).then(() => {
         const isEn = (currentLanguage === 'en');
         showToast(isEn ? `⚡ Copied prompt for "${targetItem.name}"!` : `⚡ پرامپت آماده اسکیل «${targetItem.name}» کپی شد!`);
         closeCommandPalette();
@@ -3466,7 +3504,7 @@ Optimize content structure and citation readiness for AI Overviews and answer en
     }
 
     function copyLocalUrl() {
-      navigator.clipboard.writeText('http://localhost:4949').then(() => {
+      safeCopyText('http://localhost:4949').then(() => {
         showToast('آدرس لوکال کپی شد.');
       });
     }
@@ -3957,7 +3995,7 @@ Optimize content structure and citation readiness for AI Overviews and answer en
 
     function copyDonationText(text, label) {
       const isEn = (currentLanguage === 'en');
-      navigator.clipboard.writeText(text).then(() => {
+      safeCopyText(text).then(() => {
         showToast(isEn ? `${label} copied to clipboard!` : `${label} با موفقیت کپی شد.`);
       }).catch(() => {
         showToast(isEn ? 'Copied!' : 'کپی انجام شد.');

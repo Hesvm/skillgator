@@ -5,6 +5,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     var window: NSWindow!
     var webView: WKWebView!
     var serverProcess: Process?
+    var navigationRetryCount = 0
+    let maxNavigationRetries = 3
     let serverURL = URL(string: "http://localhost:4949/?lang=fa")!
     let projectDir = "/Users/hesam/Projects/skillgator"
 
@@ -120,6 +122,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         return false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        if let proc = serverProcess, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    func findPythonPath() -> String {
+        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        for path in candidates {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return "/usr/bin/python3"
+    }
+
     // Health check for port 4949
     func isServerAlive() -> Bool {
         guard let checkURL = URL(string: "http://localhost:4949/") else { return false }
@@ -148,7 +166,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
 
             // Launch server.py in background
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.executableURL = URL(fileURLWithPath: self.findPythonPath())
             process.currentDirectoryURL = URL(fileURLWithPath: self.projectDir)
             process.arguments = [self.projectDir + "/server.py"]
             process.standardOutput = FileHandle.nullDevice
@@ -172,13 +190,56 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         }
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        navigationRetryCount = 0
+    }
+
     // WebKit navigation failure handling
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        // Retry once after 1 second if backend was spinning up
+        guard navigationRetryCount < maxNavigationRetries else {
+            let html = """
+            <html><body style="font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#f8fafc;color:#334155;text-align:center;">
+            <div><h2>Skillgator Backend Unavailable</h2><p>Could not connect to localhost:4949. Press Cmd+R to retry.</p></div>
+            </body></html>
+            """
+            webView.loadHTMLString(html, baseURL: nil)
+            return
+        }
+        navigationRetryCount += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self = self else { return }
-            self.webView.load(URLRequest(url: self.serverURL))
+            self.webView.load(URLRequest(url: self.serverURL, cachePolicy: .reloadIgnoringLocalCacheData))
         }
+    }
+
+    // Open target="_blank" external links (e.g. ZarinPal, GitHub) in default browser
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            if url.scheme == "http" || url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    // Support JS alert() inside WKWebView
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Skillgator"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        completionHandler()
+    }
+
+    // Support JS confirm() inside WKWebView
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Skillgator"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
     }
 }
 
